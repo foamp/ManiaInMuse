@@ -69,8 +69,23 @@ public class OsuPlayerHUD : MonoBehaviour
         line.color = Color.white;
         line.raycastTarget = false;
 
+        // 分离长按身体层和音符头层，保证所有 hold 身体始终渲染在 tap/head 下面（避免连打内部音符被 hold 遮挡）
+        var holdLayerGo = new GameObject("HoldLayer");
+        holdLayerGo.transform.SetParent(_playfield, false);
+        var holdLayer = holdLayerGo.AddComponent<RectTransform>();
+        holdLayer.anchorMin = Vector2.zero;
+        holdLayer.anchorMax = Vector2.one;
+        holdLayer.sizeDelta = Vector2.zero;
+
+        var headLayerGo = new GameObject("HeadLayer");
+        headLayerGo.transform.SetParent(_playfield, false);
+        var headLayer = headLayerGo.AddComponent<RectTransform>();
+        headLayer.anchorMin = Vector2.zero;
+        headLayer.anchorMax = Vector2.one;
+        headLayer.sizeDelta = Vector2.zero;
+
         for (int i = 0; i < MaxVisibleNotes; i++)
-            _visuals.Add(new NoteVisual(_playfield, _config.NoteColor, _config.HoldColor));
+            _visuals.Add(new NoteVisual(holdLayer, headLayer, _config.NoteColor, _config.HoldColor));
     }
 
     [HideFromIl2Cpp]
@@ -195,6 +210,13 @@ public class OsuPlayerHUD : MonoBehaviour
             visual.Hide();
     }
 
+    [HideFromIl2Cpp]
+    internal void HideImmediately()
+    {
+        SetPlayfieldVisible(false);
+        HideAll();
+    }
+
     private void SetPlayfieldVisible(bool visible)
     {
         if (_playfield != null && _playfield.gameObject.activeSelf != visible)
@@ -221,17 +243,17 @@ public class OsuPlayerHUD : MonoBehaviour
         private readonly GameObject _headGo;
         private readonly GameObject _bodyGo;
 
-        internal NoteVisual(RectTransform parent, Color32 noteColor, Color32 holdColor)
+        internal NoteVisual(RectTransform holdParent, RectTransform headParent, Color32 noteColor, Color32 holdColor)
         {
             _bodyGo = new GameObject("HoldBody");
-            _bodyGo.transform.SetParent(parent, false);
+            _bodyGo.transform.SetParent(holdParent, false);
             _bodyRect = _bodyGo.AddComponent<RectTransform>();
             _body = _bodyGo.AddComponent<Image>();
             _body.color = holdColor;
             _body.raycastTarget = false;
 
             _headGo = new GameObject("Head");
-            _headGo.transform.SetParent(parent, false);
+            _headGo.transform.SetParent(headParent, false);
             _headRect = _headGo.AddComponent<RectTransform>();
             _head = _headGo.AddComponent<Image>();
             _head.color = noteColor;

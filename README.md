@@ -1,5 +1,16 @@
 # ManiaInMuse
 
+> **本 Fork 修改说明（基于 [SanwuQian/ManiaInMuse](https://github.com/SanwuQian/ManiaInMuse)）**
+>
+> 仅用于个人学习与离线练习，原项目未附带开源许可证，版权归原作者所有。相比上游 `2.1.8` 主要调整：
+> - **同刻双押优先同手处理**：在 `AssignLanes()` 中成组分配同刻音符（如 4K `AGGA` 下优先 `1+2` / `3+4`，减少跨手 `1+3` / `2+4`），并在局部换轨/短间隔修复中提高拆手惩罚。
+> - **固定主轨优先 + `<150ms` 双轨交互**：空中轨优先左半区首轨（4K `AGGA` 为 `1` 轨），地面轨优先右半区首轨（4K `AGGA` 为 `3` 轨）；仅在同轨间隔 `<150ms` 时展开到另一条同姿态轨道交互。默认 `ShortGapTargetMs` 对齐为 `150ms`。
+> - **Hold 手避让**：当仅有一侧手按住 `Hold` 时（如 `2` 轨长按），新音符优先放到空闲侧（如 `4` 轨）；仅在特别快的交替下允许回落同侧交互。
+> - **`multi` 连打改进**：先生成原版左右对拍 `1+2 ↔ 3+4` 内部 note，再在全轨道叠加与连打同起止时间的 `Hold`；`OsuPlayerHUD` 拆分为 `HoldLayer`（底层）和 `HeadLayer`（顶层），避免长按身体遮挡内部音符。
+> - **游戏内快速开关**：新增 `Enabled` 与 `ToggleKey`（默认 `F8`）配置，任意界面按 `F8` 可立即开关覆层并自动记忆到 `Player.cfg`，附左上角自动淡出提示条（`ScoreUploadBlocker` 始终常驻启用）。
+> - **可视化配置工具**：新增单文件离线网页 `PlayerConfigEditor.html`，支持 1920×1080 实时预览、拖拽定位、自定义喵斯截图背景（选图 / 拖拽 / `Ctrl+V` 粘贴）、`A/G` 轨道与 `Split` 可视化编辑及直接覆写 `Player.cfg`。
+> - **.NET 6 SDK 兼容**：将 `PlayerConfig.cs` 中少量 C# 12 语法改为等义 C# 10 语法，便于直接使用 `.NET 6.0 SDK` 编译。
+
 ManiaInMuse 是一个谱面读取、谱面转换和游戏内可视化播放器，用于 Muse Dash �?MelonLoader Mod�?
 
 激活时会在进入歌曲时读取当前谱面的全部键时刻信息，导出原始 CSV，转换为 osu!mania 风格谱面，并在游戏内显示下落式谱面覆盖层�?

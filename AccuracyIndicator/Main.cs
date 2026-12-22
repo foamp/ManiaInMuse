@@ -10,8 +10,11 @@ internal class Main : MelonMod
     internal static readonly System.Collections.Generic.List<NoteInfo> Notes = new();
     internal static CounterHUD HUD;
     internal static OsuPlayerHUD PlayerHUD;
+    internal static ToggleToastHUD ToastHUD;
     internal static int NextIdx;
     internal static bool Active;
+    internal static bool ModEnabled = true;
+    private static bool _loggedInputError;
     internal static float SongTime;
     internal static float RunStartRealtime;
     internal static float PauseStartRealtime;
@@ -33,7 +36,88 @@ internal class Main : MelonMod
 
     public override void OnInitializeMelon()
     {
-        LoadPlayerConfig();
+        var cfg = LoadPlayerConfig();
+        MelonLogger.Msg($"[ManiaInMuse] Ready. Enabled={ModEnabled}, ToggleKey={cfg.ToggleKey}");
+    }
+
+    public override void OnUpdate()
+    {
+        KeyCode key = ActiveConfig?.ToggleKey ?? KeyCode.F8;
+        try
+        {
+            if (Input.GetKeyDown(key))
+                ToggleMod(key);
+        }
+        catch (Exception ex)
+        {
+            if (!_loggedInputError)
+            {
+                _loggedInputError = true;
+                MelonLogger.Warning($"[ManiaInMuse] Toggle hotkey check failed: {ex.Message}");
+            }
+        }
+    }
+
+    internal static void ToggleMod(KeyCode key)
+    {
+        ModEnabled = !ModEnabled;
+        PlayerConfig.SaveEnabledState(ModEnabled);
+
+        if (!ModEnabled)
+        {
+            if (HasLivePlayerHud())
+                PlayerHUD.HideImmediately();
+            RefreshHud();
+            ShowToast($"ManiaInMuse: OFF  (按 {key} 开启)", new Color32(251, 191, 36, 255));
+            MelonLogger.Msg($"[ManiaInMuse] Mod toggled OFF (key={key})");
+        }
+        else
+        {
+            var sb = StageBattleComponent.instance;
+            bool inActiveSongWithoutNotes = sb != null && sb.isInGame && Notes.Count == 0;
+            string msg = inActiveSongWithoutNotes
+                ? $"ManiaInMuse: ON  (下一首生效，按 {key} 关闭)"
+                : $"ManiaInMuse: ON  (按 {key} 关闭)";
+            ShowToast(msg, new Color32(0, 220, 70, 255));
+            RefreshHud();
+            MelonLogger.Msg($"[ManiaInMuse] Mod toggled ON (key={key})");
+        }
+    }
+
+    internal static void EnsureToastHud()
+    {
+        try
+        {
+            if (ToastHUD != null && ToastHUD.gameObject != null)
+                return;
+        }
+        catch
+        {
+            ToastHUD = null;
+        }
+
+        try
+        {
+            var go = new GameObject("ManiaInMuseToggleToastHUD");
+            Object.DontDestroyOnLoad(go);
+            ToastHUD = go.AddComponent<ToggleToastHUD>();
+        }
+        catch (Exception ex)
+        {
+            ToastHUD = null;
+            MelonLogger.Warning($"[ManiaInMuse] Failed to create toggle toast HUD: {ex.Message}");
+        }
+    }
+
+    internal static void ShowToast(string message, Color32 color)
+    {
+        EnsureToastHud();
+        try
+        {
+            if (ToastHUD != null)
+                ToastHUD.ShowMessage(message, color);
+        }
+        catch { }
     }
 
     internal static PlayerConfig LoadPlayerConfig()
@@ -50,6 +134,7 @@ internal class Main : MelonMod
         }
 
         ActiveConfig = config;
+        ModEnabled = config.Enabled;
         return config;
     }
 
@@ -60,6 +145,12 @@ internal class Main : MelonMod
         {
             ResetRun("new game start", false, false);
             var playerConfig = LoadPlayerConfig();
+            if (!ModEnabled)
+            {
+                MelonLogger.Msg($"[ManiaInMuse] Disabled (press {playerConfig.ToggleKey} to enable); skipping chart load.");
+                RefreshHud();
+                return;
+            }
 
             var sb = StageBattleComponent.instance;
             if (sb == null)
@@ -372,7 +463,7 @@ internal class Main : MelonMod
 
     internal static bool ShouldShowPlayerHud(float lastObjectEndSec, float visualOffsetSec = 0f)
     {
-        if (!Active)
+        if (!ModEnabled || !Active)
             return false;
 
         var sb = StageBattleComponent.instance;
@@ -637,7 +728,7 @@ public class CounterHUD : MonoBehaviour
         if (_dead || _text == null)
             return;
 
-        if (!Main.Active)
+        if (!Main.ModEnabled || !Main.Active)
         {
             _text.text = "";
             return;
@@ -652,7 +743,7 @@ public class CounterHUD : MonoBehaviour
         if (_dead || _text == null)
             return;
 
-        if (!Main.Active)
+        if (!Main.ModEnabled || !Main.Active)
         {
             _text.text = "";
             return;
@@ -669,5 +760,117 @@ public class CounterHUD : MonoBehaviour
 
         if (Main.HUD == this)
             Main.HUD = null;
+    }
+}
+
+[RegisterTypeInIl2Cpp]
+public class ToggleToastHUD : MonoBehaviour
+{
+    private const int ToastSortingOrder = 1000;
+    private const float HoldSec = 1.4f;
+    private const float FadeSec = 0.6f;
+
+    private Text _text;
+    private Image _bg;
+    private GameObject _panelGo;
+    private float _showTime = -999f;
+    private Color _baseTextColor = Color.white;
+    private string _pendingMessage;
+    private bool _dead;
+
+    public ToggleToastHUD(IntPtr ptr) : base(ptr) { }
+
+    private void Start()
+    {
+        var canvas = gameObject.AddComponent<Canvas>();
+        canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+        canvas.overrideSorting = true;
+        canvas.sortingOrder = ToastSortingOrder;
+
+        var scaler = gameObject.AddComponent<CanvasScaler>();
+        scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
+        scaler.referenceResolution = new Vector2(1920, 1080);
+
+        _panelGo = new GameObject("ToastPanel");
+        _panelGo.transform.SetParent(gameObject.transform, false);
+        var panelRect = _panelGo.AddComponent<RectTransform>();
+        panelRect.anchorMin = new Vector2(0f, 1f);
+        panelRect.anchorMax = new Vector2(0f, 1f);
+        panelRect.pivot = new Vector2(0f, 1f);
+        panelRect.anchoredPosition = new Vector2(28f, -24f);
+        panelRect.sizeDelta = new Vector2(560f, 54f);
+
+        _bg = _panelGo.AddComponent<Image>();
+        _bg.color = new Color(0f, 0f, 0f, 0.72f);
+        _bg.raycastTarget = false;
+
+        var textGo = new GameObject("ToastText");
+        textGo.transform.SetParent(_panelGo.transform, false);
+        var textRect = textGo.AddComponent<RectTransform>();
+        textRect.anchorMin = Vector2.zero;
+        textRect.anchorMax = Vector2.one;
+        textRect.offsetMin = new Vector2(16f, 0f);
+        textRect.offsetMax = new Vector2(-16f, 0f);
+
+        _text = textGo.AddComponent<Text>();
+        _text.font = Font.CreateDynamicFontFromOSFont("Microsoft YaHei", 24)
+            ?? Font.CreateDynamicFontFromOSFont("Arial", 24);
+        _text.fontSize = 24;
+        _text.alignment = TextAnchor.MiddleLeft;
+        _text.raycastTarget = false;
+
+        _panelGo.SetActive(false);
+
+        if (!string.IsNullOrEmpty(_pendingMessage))
+            ApplyMessage(_pendingMessage, _baseTextColor);
+    }
+
+    [HideFromIl2Cpp]
+    internal void ShowMessage(string message, Color32 color)
+    {
+        _pendingMessage = message;
+        _baseTextColor = color;
+        _showTime = Time.realtimeSinceStartup;
+        if (_panelGo != null && _text != null)
+            ApplyMessage(message, _baseTextColor);
+    }
+
+    private void ApplyMessage(string message, Color color)
+    {
+        _text.text = message;
+        _text.color = color;
+        if (_bg != null)
+            _bg.color = new Color(0f, 0f, 0f, 0.75f);
+        _panelGo.SetActive(true);
+    }
+
+    private void Update()
+    {
+        if (_dead || _panelGo == null || !_panelGo.activeSelf)
+            return;
+
+        float elapsed = Time.realtimeSinceStartup - _showTime;
+        if (elapsed >= HoldSec + FadeSec)
+        {
+            _panelGo.SetActive(false);
+            return;
+        }
+
+        float alpha = elapsed <= HoldSec ? 1f : 1f - (elapsed - HoldSec) / FadeSec;
+        if (_text != null)
+            _text.color = new Color(_baseTextColor.r, _baseTextColor.g, _baseTextColor.b, alpha);
+        if (_bg != null)
+            _bg.color = new Color(0f, 0f, 0f, 0.75f * alpha);
+    }
+
+    private void OnDestroy()
+    {
+        _dead = true;
+        _text = null;
+        _bg = null;
+        _panelGo = null;
+
+        if (Main.ToastHUD == this)
+            Main.ToastHUD = null;
     }
 }

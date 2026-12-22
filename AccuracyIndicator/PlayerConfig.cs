@@ -24,13 +24,15 @@ internal sealed class PlayerConfig
     internal Color32 HoldColor { get; private set; } = new(110, 110, 110, 255);
     internal bool AutoCleanCache { get; private set; } = true;
     internal int CacheMaxMapFiles { get; private set; } = 20;
+    internal bool Enabled { get; private set; } = true;
+    internal KeyCode ToggleKey { get; private set; } = KeyCode.F8;
     internal bool ForceOffline { get; private set; } = true;
     internal bool EnableLocalSwapOptimizer { get; private set; } = true;
     internal int OptimizerChordWindowMs { get; private set; } = 12;
     internal int OptimizerMinTriggerChordCount { get; private set; } = 2;
     internal int OptimizerMinConsecutiveChords { get; private set; } = 2;
     internal bool EnableShortGapRepair { get; private set; } = true;
-    internal int ShortGapTargetMs { get; private set; } = 200;
+    internal int ShortGapTargetMs { get; private set; } = 150;
     internal int ShortGapHardMinMs { get; private set; } = 100;
     internal int ShortGapSegmentPaddingMs { get; private set; } = 400;
     internal int ShortGapSegmentBreakMs { get; private set; } = 500;
@@ -215,6 +217,11 @@ internal sealed class PlayerConfig
                 case "enablecachecleanup":
                     AutoCleanCache = boolean;
                     return;
+                case "enabled":
+                case "enablemod":
+                case "modenabled":
+                    Enabled = boolean;
+                    return;
                 case "forceoffline":
                 case "offline":
                 case "offlinemode":
@@ -232,6 +239,15 @@ internal sealed class PlayerConfig
                     EnableShortGapRepair = boolean;
                     return;
             }
+        }
+
+        if (lowerKey is "togglekey" or "hotkey" or "switchkey")
+        {
+            if (Enum.TryParse<KeyCode>(value, true, out var parsedKey) && parsedKey != KeyCode.None)
+                ToggleKey = parsedKey;
+            else
+                MelonLogger.Warning($"[ManiaInMuse] Invalid ToggleKey '{value}'; keeping {ToggleKey}");
+            return;
         }
 
         if (TryReadFloat(value, out float number))
@@ -454,9 +470,9 @@ internal sealed class PlayerConfig
     private static LanePosture[] DefaultPosturesFor(int keyCount)
     {
         if (keyCount == 6)
-            return [LanePosture.Air, LanePosture.Air, LanePosture.Ground, LanePosture.Ground, LanePosture.Air, LanePosture.Ground];
+            return new[] { LanePosture.Air, LanePosture.Air, LanePosture.Ground, LanePosture.Ground, LanePosture.Air, LanePosture.Ground };
         if (keyCount == 4)
-            return [LanePosture.Air, LanePosture.Ground, LanePosture.Air, LanePosture.Ground];
+            return new[] { LanePosture.Air, LanePosture.Ground, LanePosture.Air, LanePosture.Ground };
 
         var postures = new LanePosture[keyCount];
         for (int i = 0; i < keyCount; i++)
@@ -493,62 +509,60 @@ internal sealed class PlayerConfig
             if (!File.Exists(ConfigPath))
             {
                 File.WriteAllText(ConfigPath,
-                    """
-                    [Player]
-                    # Visual timing offset in milliseconds, range -1000 to 1000. Positive values make notes fall later.
-                    OffsetMs = 0
+@"[Player]
+# Visual timing offset in milliseconds, range -1000 to 1000. Positive values make notes fall later.
+OffsetMs = 0
 
-                    # Time from note spawn at top to judgement line, in milliseconds.
-                    FallTimeMs = 480
+# Time from note spawn at top to judgement line, in milliseconds.
+FallTimeMs = 480
 
-                    # Track rectangle size in 1920x1080 canvas coordinates.
-                    TrackWidth = 480
-                    TrackHeight = 1080
+# Track rectangle size in 1920x1080 canvas coordinates.
+TrackWidth = 480
+TrackHeight = 1080
 
-                    # Click note size. Hold heads use the same size; hold bodies use NoteWidth.
-                    NoteWidth = 120
-                    NoteHeight = 80
+# Click note size. Hold heads use the same size; hold bodies use NoteWidth.
+NoteWidth = 120
+NoteHeight = 80
 
-                    # Track center offset from screen center.
-                    PositionX = 0
-                    PositionY = 0
+# Track center offset from screen center.
+PositionX = 0
+PositionY = 0
 
-                    # Colors are R,G,B or R,G,B,A, range 0-255.
-                    BackgroundColor = 0,0,0,255
-                    NoteColor = 0,220,70,255
-                    HoldColor = 110,110,110,255
+# Colors are R,G,B or R,G,B,A, range 0-255.
+BackgroundColor = 0,0,0,255
+NoteColor = 0,220,70,255
+HoldColor = 110,110,110,255
 
-                    # Judgement line position within the track: 0 = top, 0.5 = center, 1 = bottom.
-                    JudgementLinePosition = 1
+# Judgement line position within the track: 0 = top, 0.5 = center, 1 = bottom.
+JudgementLinePosition = 1
 
-                    # Key count, valid range: 2-7.
-                    KeyCount = 4
+# Key count, valid range: 2-7.
+KeyCount = 4
 
-                    # Per-key lane posture presets. A = air, G = ground.
-                    [keys:2]
-                    LaneTypes = A,G
-                    Split = 1
+# Per-key lane posture presets. A = air, G = ground.
+[keys:2]
+LaneTypes = A,G
+Split = 1
 
-                    [keys:3]
-                    LaneTypes = A,G,A
-                    Split = 1
+[keys:3]
+LaneTypes = A,G,A
+Split = 1
 
-                    [keys:4]
-                    LaneTypes = A,G,A,G
-                    Split = 2
+[keys:4]
+LaneTypes = A,G,A,G
+Split = 2
 
-                    [keys:5]
-                    LaneTypes = A,G,A,G,A
-                    Split = 2
+[keys:5]
+LaneTypes = A,G,A,G,A
+Split = 2
 
-                    [keys:6]
-                    LaneTypes = A,A,G,G,A,G
-                    Split = 3
+[keys:6]
+LaneTypes = A,A,G,G,A,G
+Split = 3
 
-                    [keys:7]
-                    LaneTypes = A,G,A,G,A,G,A
-                    Split = 3
-                    """);
+[keys:7]
+LaneTypes = A,G,A,G,A,G,A
+Split = 3");
             }
 
             EnsureOffsetOption();
@@ -556,6 +570,74 @@ internal sealed class PlayerConfig
         catch (Exception ex)
         {
             MelonLogger.Warning($"[ManiaInMuse] Failed to create player config: {ex.Message}");
+        }
+    }
+
+    internal static void SaveEnabledState(bool enabled)
+    {
+        try
+        {
+            string directory = Path.GetDirectoryName(ConfigPath);
+            if (!string.IsNullOrEmpty(directory))
+                Directory.CreateDirectory(directory);
+
+            if (!File.Exists(ConfigPath))
+            {
+                LoadOrCreate();
+            }
+
+            var lines = File.ReadAllLines(ConfigPath).ToList();
+            bool updated = false;
+            int playerSectionLine = -1;
+            int sectionKeyCount = -1;
+
+            for (int i = 0; i < lines.Count; i++)
+            {
+                string trimmed = lines[i].Trim();
+                if (trimmed.StartsWith("[", StringComparison.Ordinal))
+                {
+                    if (trimmed.Equals("[Player]", StringComparison.OrdinalIgnoreCase))
+                    {
+                        playerSectionLine = i;
+                        sectionKeyCount = 0;
+                    }
+                    else
+                    {
+                        sectionKeyCount = -1;
+                    }
+                    continue;
+                }
+
+                if (sectionKeyCount == -1 && playerSectionLine >= 0)
+                    continue;
+
+                int sep = trimmed.IndexOf('=');
+                if (sep <= 0)
+                    continue;
+
+                string k = trimmed[..sep].Trim().ToLowerInvariant();
+                if (k is "enabled" or "enablemod" or "modenabled")
+                {
+                    lines[i] = $"Enabled = {(enabled ? "true" : "false")}";
+                    updated = true;
+                    break;
+                }
+            }
+
+            if (!updated)
+            {
+                string newLine = $"Enabled = {(enabled ? "true" : "false")}";
+                if (playerSectionLine >= 0)
+                    lines.Insert(playerSectionLine + 1, newLine);
+                else
+                    lines.Insert(0, newLine);
+            }
+
+            File.WriteAllLines(ConfigPath, lines, Encoding.UTF8);
+        }
+        catch (Exception ex)
+        {
+            MelonLogger.Warning($"[ManiaInMuse] Failed to save Enabled state to Player.cfg: {ex.Message}");
         }
     }
 
@@ -613,7 +695,7 @@ internal sealed class PlayerConfig
     private static bool TryReadIntList(string value, out int[] result)
     {
         result = Array.Empty<int>();
-        string[] parts = value.Split([',', ';', ' '], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        string[] parts = value.Split(new[] { ',', ';', ' ' }, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length == 0)
             return false;
 
@@ -656,7 +738,7 @@ internal sealed class PlayerConfig
     private static bool TryReadLanePostures(string value, out LanePosture[] postures)
     {
         postures = Array.Empty<LanePosture>();
-        string[] parts = value.Split([',', ';', ' '], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        string[] parts = value.Split(new[] { ',', ';', ' ' }, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length == 0)
             return false;
 

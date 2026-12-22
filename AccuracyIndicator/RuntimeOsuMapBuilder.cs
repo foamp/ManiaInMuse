@@ -5,7 +5,12 @@ namespace AccuracyIndicator;
 
 internal static class RuntimeOsuMapBuilder
 {
-    private const float PreferredMinGapSec = 0.2f;
+    private const float PreferredMinGapSec = 0.15f;
+    private const float EffectiveGapCapSec = 0.5f;
+    private const float HandAltWindowSec = 0.15f;
+    private const double PrimaryAnchorBonus = 0.6;
+    private const double AnchorShortGapSlope = 30.0;
+    private const double HoldSameHandPenalty = 3.0;
     private const float BalanceWindowSec = 4f;
     // 有效滞空时长：起跳后这段时间内可以获取空中音符、规避地面齿轮。
     // 滞空动画总长约 500ms，最后约 100ms 视为在地面，因此有效滞空约为 400ms。
@@ -477,11 +482,24 @@ internal static class RuntimeOsuMapBuilder
         keys.Add(new KeyDesc(endSec, endSec, LanePosture.Ground, OsuPlayObjectKind.Multi));
     }
 
-    // 阶段2：批量分配 multi 轨道（原始逻辑：ChooseMultiPattern 左右对拍，受 Split 控制）。
-    private static void AddMultiBatch(NoteInfo note, RuntimeLaneScheduler scheduler, float bpm)
+    // 阶段2：multi（连打）先按原规则在区间内生成左右对拍 note，再在全轨道叠加一条与连打同起止时间的 hold 背景
+    private static void AddMultiBatch(NoteInfo note, RuntimeLaneScheduler scheduler, float bpm, PlayerConfig config)
+    {
+        float startSec = note.TimeSec;
+        float endSec = note.EndTimeSec > note.TimeSec ? note.EndTimeSec : note.TimeSec + Math.Max(note.MultiDurationSec, 0);
+
+        // 先生成连打内部的交替 note（此时尚未添加本段全轨 hold，避免 HasHoldOverlap 误拦内部音符）
+        AddMultiInnerNotes(note, scheduler, bpm, endSec);
+
+        // 再叠加全轨道 hold（起止与连打一致；极短 <=0 时退化为单击）
+        float holdEnd = endSec > startSec ? endSec : startSec;
+        foreach (int lane in config.AllLaneIndexes)
+            scheduler.Add(lane, startSec, holdEnd, OsuPlayObjectKind.Multi);
+    }
+
+    private static void AddMultiInnerNotes(NoteInfo note, RuntimeLaneScheduler scheduler, float bpm, float endSec)
     {
         int hitCount = Math.Max(1, note.MultiMaxHitCount);
-        float endSec = note.EndTimeSec > note.TimeSec ? note.EndTimeSec : note.TimeSec + Math.Max(note.MultiDurationSec, 0);
         float available = Math.Max(0, endSec - note.TimeSec - MultiEndPaddingSec);
         if (available <= 0 || hitCount == 1)
         {
@@ -603,21 +621,35 @@ internal static class RuntimeOsuMapBuilder
         var objects = new List<OsuPlayObject>();
         var scheduler = new RuntimeLaneScheduler(objects, config);
 
-        // 非 multi 键：逐个分配轨道（multi 姿态标记在这里跳过）
-        foreach (var key in keys)
+        // 非 multi 键：同刻音符成组优先同手分配（例如 AGGA 优先 1+2 或 3+4），放不下再逐个回落
+        var nonMultiKeys = keys.Where(k => k.Kind != OsuPlayObjectKind.Multi).ToList();
+        for (int i = 0; i < nonMultiKeys.Count;)
         {
-            if (key.Kind == OsuPlayObjectKind.Multi)
-                continue;
+            int end = i + 1;
+            while (end < nonMultiKeys.Count
+                && Math.Abs(nonMultiKeys[end].StartSec - nonMultiKeys[i].StartSec) < 0.0005f)
+            {
+                end++;
+            }
 
-            int lane = scheduler.ChooseLane(key.StartSec, key.EndSec, key.Posture);
-            scheduler.Add(lane, key.StartSec, key.EndSec, key.Kind);
+            var group = nonMultiKeys.GetRange(i, end - i);
+            if (group.Count == 1 || !scheduler.TryAssignSameSideGroup(group))
+            {
+                foreach (var key in group)
+                {
+                    int lane = scheduler.ChooseLane(key.StartSec, key.EndSec, key.Posture);
+                    scheduler.Add(lane, key.StartSec, key.EndSec, key.Kind);
+                }
+            }
+
+            i = end;
         }
 
-        // multi 键：批量分配（左右对拍，受 Split 控制）
+        // multi 键：全轨道长按 hold + 内部原版左右对拍 note
         _multiPatternFallbacks = 0;
         foreach (var multi in multiNotes.OrderBy(n => n.TimeSec))
         {
-            AddMultiBatch(multi, scheduler, bpm);
+            AddMultiBatch(multi, scheduler, bpm, config);
         }
 
         if (_multiPatternFallbacks > 0)
@@ -650,7 +682,7 @@ internal static class RuntimeOsuMapBuilder
         private const float SegmentGapSec = 0.75f;
         private const float ContextSec = 0.4f;
         private const float HardMinGapSec = 0.1f;
-        private const float SoftMinGapSec = 0.2f;
+        private const float SoftMinGapSec = 0.15f;
         private const float SameTimeEpsilon = 0.0005f;
         private const double AcceptScoreDelta = 0.15;
 
@@ -987,7 +1019,7 @@ internal static class RuntimeOsuMapBuilder
                 int sameSideCount = Math.Max(left, right);
                 int splitSideCount = Math.Min(left, right);
                 score += sameSideCount / (double)Math.Max(1, run[i].Indices.Count);
-                score -= splitSideCount * 0.5;
+                score -= splitSideCount * 2.5;
 
                 if (i == 0)
                     continue;
@@ -997,6 +1029,13 @@ internal static class RuntimeOsuMapBuilder
                 score += previousLeft != currentLeft ? 3.0 : -2.0;
             }
 
+            // 与和弦段紧邻的前/后音符尽量左右手交替（避免出现 L -> L双押 或 R双押 -> R）
+            if (run.Count > 0)
+            {
+                score += BoundaryHandAltScore(objects, run[0].TimeSec, run[0], map, config, lookBefore: true);
+                score += BoundaryHandAltScore(objects, run[^1].TimeSec, run[^1], map, config, lookBefore: false);
+            }
+
             foreach (var pair in map)
             {
                 if (objects[pair.Key].Lane != pair.Value)
@@ -1004,6 +1043,49 @@ internal static class RuntimeOsuMapBuilder
             }
 
             return score;
+        }
+
+        private static double BoundaryHandAltScore(
+            List<OsuPlayObject> objects,
+            float chordTime,
+            Chord chord,
+            Dictionary<int, int> map,
+            PlayerConfig config,
+            bool lookBefore)
+        {
+            float bestTime = lookBefore ? -1f : float.MaxValue;
+            bool hasLeft = false;
+            bool hasRight = false;
+
+            for (int i = 0; i < objects.Count; i++)
+            {
+                var obj = objects[i];
+                float dt = lookBefore ? chordTime - obj.StartSec : obj.StartSec - chordTime;
+                if (dt <= SameTimeEpsilon || dt > HandAltWindowSec)
+                    continue;
+
+                bool isBetter = lookBefore ? obj.StartSec > bestTime + SameTimeEpsilon : obj.StartSec < bestTime - SameTimeEpsilon;
+                bool isSameTime = Math.Abs(obj.StartSec - bestTime) <= SameTimeEpsilon;
+                int lane = FinalLane(obj, i, map);
+                if (isBetter)
+                {
+                    bestTime = obj.StartSec;
+                    hasLeft = config.IsLeftSide(lane);
+                    hasRight = !config.IsLeftSide(lane);
+                }
+                else if (isSameTime)
+                {
+                    if (config.IsLeftSide(lane)) hasLeft = true;
+                    else hasRight = true;
+                }
+            }
+
+            if ((lookBefore && bestTime < 0f) || (!lookBefore && bestTime == float.MaxValue) || hasLeft == hasRight)
+                return 0;
+
+            bool chordIsLeft = MajoritySideIsLeft(objects, chord, map, config);
+            bool neighborIsLeft = hasLeft;
+            return chordIsLeft != neighborIsLeft ? 2.0 : -2.0;
         }
 
         private static bool MajoritySideIsLeft(List<OsuPlayObject> objects, Chord chord, Dictionary<int, int> map, PlayerConfig config)
@@ -1467,6 +1549,73 @@ internal static class RuntimeOsuMapBuilder
             }
 
             score -= Math.Abs(left - right) * 0.08;
+
+            // 保护同刻双押/和弦：避免短间隔修复把同手双押（如 AGGA 的 1+2 / 3+4）拆回跨手
+            var chordCandidates = contextObjects
+                .Where(x => x.Obj.IsLocalSwapCandidate)
+                .OrderBy(x => x.Obj.StartSec)
+                .ToList();
+            for (int i = 0; i < chordCandidates.Count;)
+            {
+                int end = i + 1;
+                bool touchesSegment = segmentSet.Contains(chordCandidates[i].Index);
+                while (end < chordCandidates.Count
+                    && Math.Abs(chordCandidates[end].Obj.StartSec - chordCandidates[i].Obj.StartSec) < SameTimeEpsilon)
+                {
+                    if (segmentSet.Contains(chordCandidates[end].Index))
+                        touchesSegment = true;
+                    end++;
+                }
+
+                if (touchesSegment && end - i >= 2)
+                {
+                    int chordLeft = 0;
+                    int chordRight = 0;
+                    for (int k = i; k < end; k++)
+                    {
+                        if (config.IsLeftSide(chordCandidates[k].Lane))
+                            chordLeft++;
+                        else
+                            chordRight++;
+                    }
+
+                    int splitSideCount = Math.Min(chordLeft, chordRight);
+                    if (splitSideCount > 0)
+                        score -= splitSideCount * 2.5;
+                }
+
+                i = end;
+            }
+
+            // 保护单侧 Hold：避免短间隔修复把 note 塞到正在按住 hold 的同一只手上（如 2 轨 hold 时塞到 1 轨）
+            foreach (var arranged in contextObjects)
+            {
+                if (!segmentSet.Contains(arranged.Index) || arranged.Obj.IsHold)
+                    continue;
+
+                bool holdLeft = false;
+                bool holdRight = false;
+                foreach (var other in contextObjects)
+                {
+                    if (!other.Obj.IsHold || other.Index == arranged.Index)
+                        continue;
+
+                    if (other.Obj.StartSec < arranged.Obj.StartSec - SameTimeEpsilon
+                        && other.Obj.EndSec > arranged.Obj.StartSec + SameTimeEpsilon)
+                    {
+                        if (config.IsLeftSide(other.Lane)) holdLeft = true;
+                        else holdRight = true;
+                    }
+                }
+
+                if (holdLeft == holdRight)
+                    continue;
+
+                bool laneIsLeft = config.IsLeftSide(arranged.Lane);
+                if ((laneIsLeft && holdLeft) || (!laneIsLeft && holdRight))
+                    score -= HoldSameHandPenalty;
+            }
+
             foreach (var pair in map)
             {
                 if (objects[pair.Key].Lane != pair.Value)
@@ -1682,13 +1831,129 @@ internal static class RuntimeOsuMapBuilder
             _objects.Add(new OsuPlayObject(lane, startSec, Math.Max(startSec, endSec), endSec > startSec, kind));
         }
 
+        internal bool TryAssignSameSideGroup(List<KeyDesc> group)
+        {
+            if (group == null || group.Count < 2)
+                return false;
+
+            List<(KeyDesc Key, int Lane)> bestPlan = null;
+            double bestScore = double.NegativeInfinity;
+
+            foreach (bool leftSide in new[] { true, false })
+            {
+                var plan = BuildSameSidePlan(group, leftSide);
+                if (plan == null)
+                    continue;
+
+                double score = ScoreSameSidePlan(plan, leftSide);
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    bestPlan = plan;
+                }
+            }
+
+            if (bestPlan == null)
+                return false;
+
+            foreach (var (key, lane) in bestPlan)
+                Add(lane, key.StartSec, key.EndSec, key.Kind);
+
+            return true;
+        }
+
+        private List<(KeyDesc Key, int Lane)> BuildSameSidePlan(List<KeyDesc> group, bool leftSide)
+        {
+            var used = new HashSet<int>();
+            var plan = new List<(KeyDesc Key, int Lane)>(group.Count);
+
+            // 优先满足可选同侧轨道更少的键，避免互相抢轨
+            var ordered = group
+                .OrderBy(key => CountAvailableSideLanes(key, leftSide))
+                .ToList();
+
+            foreach (var key in ordered)
+            {
+                int[] postureLanes = _config.LaneIndexesFor(key.Posture);
+                if (postureLanes.Length == 0)
+                    postureLanes = _config.AllLaneIndexes;
+
+                int bestLane = -1;
+                double bestLaneScore = double.NegativeInfinity;
+
+                foreach (int lane in postureLanes)
+                {
+                    if (_config.IsLeftSide(lane) != leftSide || used.Contains(lane))
+                        continue;
+                    if (HasObjectAt(lane, key.StartSec) || HasHoldOverlap(lane, key.StartSec, key.EndSec))
+                        continue;
+
+                    float gap = key.StartSec - LastEndBefore(lane, key.StartSec);
+                    double shortGapPenalty = gap < PreferredMinGapSec ? (PreferredMinGapSec - gap) * 20.0 : 0;
+                    double laneScore = gap - shortGapPenalty;
+                    if (laneScore > bestLaneScore)
+                    {
+                        bestLaneScore = laneScore;
+                        bestLane = lane;
+                    }
+                }
+
+                if (bestLane < 0)
+                    return null;
+
+                used.Add(bestLane);
+                plan.Add((key, bestLane));
+            }
+
+            return plan;
+        }
+
+        private int CountAvailableSideLanes(KeyDesc key, bool leftSide)
+        {
+            int[] postureLanes = _config.LaneIndexesFor(key.Posture);
+            if (postureLanes.Length == 0)
+                postureLanes = _config.AllLaneIndexes;
+
+            int count = 0;
+            foreach (int lane in postureLanes)
+            {
+                if (_config.IsLeftSide(lane) == leftSide
+                    && !HasObjectAt(lane, key.StartSec)
+                    && !HasHoldOverlap(lane, key.StartSec, key.EndSec))
+                {
+                    count++;
+                }
+            }
+
+            return count;
+        }
+
+        private double ScoreSameSidePlan(List<(KeyDesc Key, int Lane)> plan, bool leftSide)
+        {
+            double score = 0;
+            foreach (var (key, lane) in plan)
+            {
+                float gap = key.StartSec - LastEndBefore(lane, key.StartSec);
+                float effectiveGap = Math.Min(gap, EffectiveGapCapSec);
+                double shortGapPenalty = gap < PreferredMinGapSec ? (PreferredMinGapSec - gap) * 20.0 : 0;
+                score += effectiveGap - shortGapPenalty;
+            }
+
+            // 用整组而不是单个键参与瞬时左右交替与 4s 平衡，让双押顺接上一键对侧手
+            score += HandAlternationScore(plan[0].Lane, plan[0].Key.StartSec);
+            score += HoldAvoidanceScore(plan[0].Lane, plan[0].Key.StartSec);
+            score += BalanceScore(plan[0].Lane, plan[0].Key.StartSec);
+            return score;
+        }
+
         internal int ChooseLane(float startSec, float endSec, LanePosture posture)
         {
             int[] lanes = _config.LaneIndexesFor(posture);
             if (lanes.Length == 0)
                 lanes = _config.AllLaneIndexes;
 
-            int bestLane = lanes[0];
+            int primaryLane = PrimaryLaneForPosture(lanes, posture);
+            int bestLane = primaryLane > 0 ? primaryLane : lanes[0];
             double bestScore = double.NegativeInfinity;
             bool foundFreeLane = false;
 
@@ -1699,8 +1964,15 @@ internal static class RuntimeOsuMapBuilder
 
                 float previousEnd = LastEndBefore(lane, startSec);
                 float gap = startSec - previousEnd;
-                double shortGapPenalty = gap < PreferredMinGapSec ? (PreferredMinGapSec - gap) * 20.0 : 0;
-                double score = gap - shortGapPenalty + BalanceScore(lane, startSec);
+                float effectiveGap = Math.Min(gap, EffectiveGapCapSec);
+                double shortGapPenalty = gap < PreferredMinGapSec ? (PreferredMinGapSec - gap) * AnchorShortGapSlope : 0;
+                // 固定主轨优先：天轨优先 1 轨（左）、地轨优先 3 轨（右）；仅在 <150ms 快速交互或避让 Hold 时切到副轨
+                double anchorBonus = lane == primaryLane ? PrimaryAnchorBonus : 0;
+                double score = effectiveGap
+                    - shortGapPenalty
+                    + anchorBonus
+                    + HandAlternationScore(lane, startSec)
+                    + HoldAvoidanceScore(lane, startSec);
                 if (score > bestScore)
                 {
                     foundFreeLane = true;
@@ -1712,10 +1984,96 @@ internal static class RuntimeOsuMapBuilder
             if (!foundFreeLane)
             {
                 // 没有空闲轨道时沿用默认轨道（静默处理，不再刷日志）
-                bestLane = lanes[0];
+                bestLane = primaryLane > 0 ? primaryLane : lanes[0];
             }
 
             return bestLane;
+        }
+
+        private int PrimaryLaneForPosture(int[] postureLanes, LanePosture posture)
+        {
+            if (postureLanes.Length == 0)
+                return -1;
+
+            // 空中优先左半区第一条 A 轨（4K AGGA 为 1 轨），地面优先右半区第一条 G 轨（4K AGGA 为 3 轨）
+            if (posture == LanePosture.Air)
+            {
+                foreach (int lane in postureLanes)
+                    if (_config.IsLeftSide(lane))
+                        return lane;
+                return postureLanes[0];
+            }
+
+            foreach (int lane in postureLanes)
+                if (!_config.IsLeftSide(lane))
+                    return lane;
+            return postureLanes[0];
+        }
+
+        // 若某侧手正在按住 hold 而另一侧手空闲，尽量把新音符放到空闲侧（如 2 轨 hold 时优先用 4 轨而非 1 轨）
+        // 仅在特别快的交替（如 ~100ms 以内的 1-4 交互）时才允许 shortGapPenalty + HandAlt 覆盖本惩罚
+        private double HoldAvoidanceScore(int lane, float startSec)
+        {
+            bool holdLeft = false;
+            bool holdRight = false;
+
+            foreach (var obj in _objects)
+            {
+                if (!obj.IsHold)
+                    continue;
+
+                if (obj.StartSec < startSec - 0.0005f && obj.EndSec > startSec + 0.0005f)
+                {
+                    if (_config.IsLeftSide(obj.Lane)) holdLeft = true;
+                    else holdRight = true;
+                }
+            }
+
+            if (holdLeft == holdRight)
+                return 0;
+
+            bool laneIsLeft = _config.IsLeftSide(lane);
+            bool laneOnHeldHand = (laneIsLeft && holdLeft) || (!laneIsLeft && holdRight);
+            return laneOnHeldHand ? -HoldSameHandPenalty : 0;
+        }
+
+        private double HandAlternationScore(int lane, float startSec)
+        {
+            float bestTime = -1f;
+            bool prevHasLeft = false;
+            bool prevHasRight = false;
+
+            foreach (var obj in _objects)
+            {
+                if (obj.StartSec >= startSec - 0.0005f)
+                    continue;
+
+                float dt = startSec - obj.StartSec;
+                if (dt > HandAltWindowSec)
+                    continue;
+
+                if (obj.StartSec > bestTime + 0.0005f)
+                {
+                    bestTime = obj.StartSec;
+                    prevHasLeft = _config.IsLeftSide(obj.Lane);
+                    prevHasRight = !_config.IsLeftSide(obj.Lane);
+                }
+                else if (Math.Abs(obj.StartSec - bestTime) <= 0.0005f)
+                {
+                    if (_config.IsLeftSide(obj.Lane)) prevHasLeft = true;
+                    else prevHasRight = true;
+                }
+            }
+
+            if (bestTime < 0f || prevHasLeft == prevHasRight)
+                return 0;
+
+            bool laneIsLeft = _config.IsLeftSide(lane);
+            bool prevIsLeft = prevHasLeft;
+            float gap = startSec - bestTime;
+            // 间隔越短越需要左右交替；在 0.25s 内提供 0.6 ~ 1.8 分的明确引导
+            double weight = 0.6 + (HandAltWindowSec - gap) / HandAltWindowSec * 1.2;
+            return laneIsLeft != prevIsLeft ? weight : -weight;
         }
 
         internal MultiPattern ChooseMultiPattern(float startSec, float endSec, int hitCount, float availableSec)
